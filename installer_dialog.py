@@ -98,6 +98,10 @@ class InstallerDialog(QDialog):
         master_desc.setStyleSheet("color: gray; font-size: 10px;")
         branch_layout.addWidget(master_desc)
 
+        self.master_available = QLabel("    Available on GitHub: checking...")
+        self.master_available.setStyleSheet("color: gray; font-size: 10px;")
+        branch_layout.addWidget(self.master_available)
+
         self.stratigraph_radio = QRadioButton("Development (Stratigraph_00001)")
         self.stratigraph_radio.setToolTip("Download the Stratigraph_00001 development branch")
         self.branch_button_group.addButton(self.stratigraph_radio, 1)
@@ -106,6 +110,19 @@ class InstallerDialog(QDialog):
         stratigraph_desc = QLabel("    Latest sketcher sketching tools, may be unstable (branch: Stratigraph_00001)")
         stratigraph_desc.setStyleSheet("color: gray; font-size: 10px;")
         branch_layout.addWidget(stratigraph_desc)
+
+        self.stratigraph_available = QLabel("    Available on GitHub: checking...")
+        self.stratigraph_available.setStyleSheet("color: gray; font-size: 10px;")
+        branch_layout.addWidget(self.stratigraph_available)
+
+        self.update_banner = QLabel("")
+        self.update_banner.setWordWrap(True)
+        self.update_banner.setVisible(False)
+        self.update_banner.setStyleSheet(
+            "background-color: #fff3e0; color: #e65100; font-weight: bold;"
+            "border: 1px solid #ff9800; border-radius: 4px; padding: 6px;")
+        branch_layout.addWidget(self.update_banner)
+        self._available = {}
 
         branch_group.setLayout(branch_layout)
         layout.addWidget(branch_group)
@@ -187,6 +204,63 @@ class InstallerDialog(QDialog):
             self.version_label.setText("")
             self.path_label.setText(f"Plugins path: {self.installer.get_plugins_path()}")
 
+    def _installed_branch(self, current):
+        """Which branch the installed version comes from.
+
+        Stratigraph_00001 versions carry a pre-release tag (5.27.5-alpha),
+        master ones do not (4.9.24).
+        """
+        for b, v in self._available.items():
+            if v == current:
+                return b
+        tag = (current or '').lower()
+        if any(t in tag for t in ('alpha', 'beta', 'dev', 'rc')):
+            return 'stratigraph'
+        return 'master'
+
+    def show_available_version(self, branch, version):
+        """Show the version on GitHub for a branch; highlight it when it is
+        newer than the installed one on the same branch.
+
+        :param branch: 'master' or 'stratigraph'
+        :param version: version in that branch's metadata.txt, or None
+        """
+        if version is None:
+            label = self.master_available if branch == 'master' else self.stratigraph_available
+            label.setText("    Available on GitHub: could not check (offline?)")
+            label.setStyleSheet("color: gray; font-size: 10px;")
+            return
+        self._available[branch] = version
+        self._refresh_versions()
+
+    def _refresh_versions(self):
+        installed = self.installer.get_existing_pyarchinit_info()
+        current = installed['version'] if installed['exists'] else None
+        mine = self._installed_branch(current) if current else None
+        names = {'master': 'Master', 'stratigraph': 'Development (Stratigraph_00001)'}
+        update = None
+        for branch, version in self._available.items():
+            label = self.master_available if branch == 'master' else self.stratigraph_available
+            if current and branch == mine and self.installer.is_newer(version, current):
+                label.setText(f"    \u2B06 New version available: {version} (installed: {current})")
+                label.setStyleSheet("color: #e65100; font-weight: bold; font-size: 11px;")
+                update = (branch, version)
+            elif current and version == current:
+                label.setText(f"    Available on GitHub: {version} \u2014 installed")
+                label.setStyleSheet("color: #2e7d32; font-size: 10px;")
+            else:
+                label.setText(f"    Available on GitHub: {version}")
+                label.setStyleSheet("color: gray; font-size: 10px;")
+        if update:
+            branch, version = update
+            self.update_banner.setText(
+                f"Update available: {names[branch]} {version} \u2014 you have {current}. "
+                f"Press Install / Update.")
+            self.update_banner.setVisible(True)
+            (self.master_radio if branch == 'master' else self.stratigraph_radio).setChecked(True)
+        else:
+            self.update_banner.setVisible(False)
+
     def log_message(self, message):
         """Add a message to the log.
 
@@ -261,6 +335,7 @@ class InstallerDialog(QDialog):
             # Update status display
             existing = self.installer.get_existing_pyarchinit_info()
             self.update_current_status(existing)
+            self._refresh_versions()
         else:
             self.log_message(f"Installation failed: {message}")
             QMessageBox.critical(self, "Installation Failed", message)

@@ -3,7 +3,7 @@ name=PyArchInit Installer
 qgisMinimumVersion=3.22
 qgisMaximumVersion=4.99
 description=Installer and updater for PyArchInit plugin. Download and install the master or Stratigraph_00001 development branch.
-version=1.2.2
+version=1.3.0
 author=ENZO COCCA
 email=enzo.ccc@gmail.com
 
@@ -18,6 +18,8 @@ tracker=https://github.com/enzococca/pyarchinit_installer/issues
 repository=https://github.com/enzococca/pyarchinit_installer
 
 changelog=
+    1.3.0 - Shows the PyArchInit version available on GitHub for each branch
+        and highlights it when it is newer than the installed one
     1.2.2 - Windows: updating no longer fails with "[WinError 5] Access denied"
         on .pyd/.dll files that QGIS has loaded; they are moved aside and
         deleted at the next QGIS start

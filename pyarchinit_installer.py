@@ -35,6 +35,7 @@ class PyArchInitInstaller:
     STRATIGRAPH_BRANCH = "Stratigraph_00001"
 
     GITHUB_ZIP_URL = "https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip"
+    GITHUB_METADATA_URL = "https://raw.githubusercontent.com/{owner}/{repo}/{branch}/metadata.txt"
 
     def __init__(self, iface):
         """Constructor.
@@ -48,7 +49,7 @@ class PyArchInitInstaller:
         self.plugin_dir = os.path.dirname(__file__)
 
         # Initialize locale
-        locale = QSettings().value('locale/userLocale')[0:2]
+        locale = (QSettings().value('locale/userLocale') or 'en')[0:2]
         locale_path = os.path.join(
             self.plugin_dir,
             'i18n',
@@ -273,6 +274,57 @@ class PyArchInitInstaller:
 
         return result
 
+    @staticmethod
+    def version_key(version):
+        """Numeric part of a version string: '5.27.5-alpha' -> (5, 27, 5)."""
+        import re
+        nums = re.match(r"\s*v?(\d+(?:\.\d+)*)", version or "")
+        if not nums:
+            return None
+        parts = [int(n) for n in nums.group(1).split(".")]
+        while len(parts) > 1 and parts[-1] == 0:
+            parts.pop()
+        return tuple(parts)
+
+    @classmethod
+    def is_newer(cls, available, installed):
+        """True when `available` is a later version than `installed`."""
+        a, i = cls.version_key(available), cls.version_key(installed)
+        if a is None:
+            return False
+        if i is None:
+            return True
+        return a > i
+
+    def fetch_available_versions(self, callback):
+        """Read the version in metadata.txt of each branch on GitHub.
+
+        Calls callback(branch_key, version_or_None) once per branch
+        ('master', 'stratigraph') as the answers arrive.
+        """
+        branches = {'master': self.MASTER_BRANCH,
+                    'stratigraph': self.STRATIGRAPH_BRANCH}
+        self._version_replies = []
+        for key, branch in branches.items():
+            url = self.GITHUB_METADATA_URL.format(
+                owner=self.REPO_OWNER, repo=self.REPO_NAME, branch=branch)
+            reply = self.network_manager.get(QNetworkRequest(QUrl(url)))
+            self._version_replies.append(reply)
+
+            def done(reply=reply, key=key):
+                version = None
+                if reply.error() == NETWORK_NO_ERROR:
+                    try:
+                        config = configparser.ConfigParser(interpolation=None)
+                        config.read_string(bytes(reply.readAll().data()).decode('utf-8', 'replace'))
+                        version = config.get('general', 'version', fallback=None)
+                    except Exception:
+                        version = None
+                reply.deleteLater()
+                callback(key, version)
+
+            reply.finished.connect(done)
+
     def download_branch(self, branch, callback):
         """Download a branch from GitHub as a zip file.
 
@@ -421,5 +473,6 @@ class PyArchInitInstaller:
         # Get current installation info
         existing = self.get_existing_pyarchinit_info()
         self.dialog.update_current_status(existing)
+        self.fetch_available_versions(self.dialog.show_available_version)
 
         self.dialog.show()
