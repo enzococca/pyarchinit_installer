@@ -5,7 +5,10 @@ PyArchInit Installer - Main Plugin Class
 
 import os
 import shutil
+import stat
 import tempfile
+import time
+import uuid
 import zipfile
 import configparser
 from pathlib import Path
@@ -111,6 +114,69 @@ class PyArchInitInstaller:
             text=self.tr('Install/Update PyArchInit'),
             callback=self.run,
             parent=self.iface.mainWindow())
+
+        # Files that were still in use during the last update (Windows keeps
+        # loaded .pyd/.dll files locked) were moved aside: now that the old
+        # QGIS session is gone they can be deleted.
+        self.purge_trash()
+
+    def get_trash_path(self):
+        """Folder for files that could not be deleted during an update.
+
+        It sits in the QGIS profile (same disk as the plugins folder, so a
+        move is a rename) and outside python/plugins, so QGIS never loads it.
+        """
+        return os.path.join(QgsApplication.qgisSettingsDirPath(),
+                            'pyarchinit_installer_trash')
+
+    def purge_trash(self):
+        """Delete what earlier updates left behind; ignore what is still locked."""
+        trash = self.get_trash_path()
+        if os.path.isdir(trash):
+            shutil.rmtree(trash, ignore_errors=True)
+
+    def remove_tree(self, path):
+        """Delete a plugin folder even while QGIS is using it.
+
+        On Windows a .pyd/.dll that QGIS has loaded (e.g. SQLAlchemy's
+        compiled modules in ext_libs, or pyarchinit's own Rust module) cannot
+        be deleted ([WinError 5] Access denied), but it can be renamed. Such
+        files are moved to the trash folder, which is emptied at the next
+        QGIS start. Returns the list of files that could neither be deleted
+        nor moved.
+        """
+        trash = None
+        stuck = []
+        for root, dirs, files in os.walk(path, topdown=False):
+            for name in files:
+                f = os.path.join(root, name)
+                try:
+                    os.chmod(f, stat.S_IWRITE)
+                except OSError:
+                    pass
+                try:
+                    os.remove(f)
+                    continue
+                except OSError:
+                    pass
+                try:
+                    if trash is None:
+                        trash = os.path.join(self.get_trash_path(),
+                                             time.strftime('%Y%m%d-%H%M%S'))
+                        os.makedirs(trash, exist_ok=True)
+                    os.replace(f, os.path.join(trash, f"{uuid.uuid4().hex}-{name}"))
+                except OSError:
+                    stuck.append(f)
+            for name in dirs:
+                try:
+                    os.rmdir(os.path.join(root, name))
+                except OSError:
+                    pass
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
+        return stuck
 
     def unload(self):
         """Removes the plugin menu item and icon from QGIS GUI."""
@@ -296,24 +362,28 @@ class PyArchInitInstaller:
                 if existing['exists']:
                     if progress_callback:
                         progress_callback(f"Removing existing installation: {existing['folder_name']}...")
-                    try:
-                        shutil.rmtree(existing['path'])
-                    except Exception as e:
+                    stuck = self.remove_tree(existing['path'])
+                    if stuck:
                         if finished_callback:
-                            finished_callback(False, f"Failed to remove existing installation: {str(e)}")
+                            finished_callback(False, self._stuck_message(existing['path'], stuck))
                         return
 
                 # Also check if target exists (in case folder name was different)
                 if os.path.exists(target_path):
                     if progress_callback:
                         progress_callback("Removing old pyarchinit folder...")
-                    shutil.rmtree(target_path)
+                    stuck = self.remove_tree(target_path)
+                    if stuck:
+                        if finished_callback:
+                            finished_callback(False, self._stuck_message(target_path, stuck))
+                        return
 
                 if progress_callback:
                     progress_callback("Copying new plugin files...")
 
-                # Copy new plugin to plugins directory
-                shutil.copytree(source_folder, target_path)
+                # Copy new plugin to plugins directory (empty folders left
+                # behind by remove_tree are reused)
+                shutil.copytree(source_folder, target_path, dirs_exist_ok=True)
 
                 # Clean up temp directory
                 if progress_callback:
@@ -332,6 +402,16 @@ class PyArchInitInstaller:
                     finished_callback(False, f"Installation error: {str(e)}")
 
         self.download_branch(actual_branch, on_download_complete)
+
+    @staticmethod
+    def _stuck_message(path, stuck):
+        shown = "\n".join(stuck[:5]) + ("\n..." if len(stuck) > 5 else "")
+        return (
+            "Some files of the existing installation are in use and could not be "
+            f"removed:\n{shown}\n\n"
+            "Close QGIS, delete this folder by hand, then start QGIS and run the "
+            f"installer again:\n{path}"
+        )
 
     def run(self):
         """Run method that performs all the real work."""
